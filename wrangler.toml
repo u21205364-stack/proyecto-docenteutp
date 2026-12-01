@@ -1,0 +1,21 @@
+name = "docenteutp"
+main = "docenteutp-backend/src/worker.js"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+DB_DRIVER = "d1"
+CORS_ORIGINS = "*"
+GITHUB_REPO = "u21205364-stack/proyecto-docenteutp"
+GITHUB_ML_REF = "feat/nodejs-react-mvp"
+
+[assets]
+directory = "docenteutp-frontend/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "docenteutp-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"

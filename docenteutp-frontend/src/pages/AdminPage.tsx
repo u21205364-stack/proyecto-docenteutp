@@ -104,8 +104,14 @@ export function AdminPage() {
   const handleRecalculateMl = async () => {
     setRecalculating(true);
     try {
-      await adminApi.recalcularMl(user?.id);
-      showToast('Modelos K-Means, Mean Shift y DBSCAN recalculados con datos actuales', 'success');
+      const res = await adminApi.recalcularMl(user?.id);
+      const isAsync = res?.resumen && (res.resumen as Record<string, unknown>).mode === 'github-actions';
+      showToast(
+        isAsync
+          ? 'Pipeline Python (K-Means, Mean Shift, DBSCAN) iniciado en GitHub Actions; los resultados se actualizarán en ~25s'
+          : 'Modelos K-Means, Mean Shift y DBSCAN recalculados con datos actuales',
+        'success'
+      );
       await loadAll();
     } catch (err) {
       showToast((err as Error).message, 'error');

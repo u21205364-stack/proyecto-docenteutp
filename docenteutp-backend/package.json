@@ -22,6 +22,7 @@
   },
   "devDependencies": {
     "pg-mem": "^2.9.0",
-    "supertest": "^7.0.0"
+    "supertest": "^7.0.0",
+    "wrangler": "^4.169.1"
   }
 }

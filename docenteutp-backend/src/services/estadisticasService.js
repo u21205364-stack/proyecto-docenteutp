@@ -1,14 +1,18 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { query } from '../db/pool.js';
 import { redondear } from './docenteService.js';
+import { ApiError } from '../utils/errors.js';
 
-const execFileAsync = promisify(execFile);
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ML_SCRIPT_PATH = path.resolve(__dirname, '../../../docenteutp-ml/run_clustering.py');
-const DEFAULT_PYTHON_BIN = path.resolve(__dirname, '../../../docenteutp-ml/.venv/bin/python');
+function parseJsonField(val, fallback = {}) {
+  if (val == null) return fallback;
+  if (typeof val === 'string') {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return fallback;
+    }
+  }
+  return val;
+}
 
 function pct(value) {
   return Math.round(Number(value || 0) * 100);
@@ -149,7 +153,7 @@ async function buildDocentePerfilSection(algoritmo, modeloLabel, docentesMap) {
 
   const totalMuestras = Number(exp.n_muestras || 1);
   const grupos = clustersRes.rows.map((c) => {
-    const centro = c.centroide_original || {};
+    const centro = parseJsonField(c.centroide_original, {});
     const dom = redondear(centro.avg_dominio);
     const cla = redondear(centro.avg_claridad);
     const emp = redondear(centro.avg_empatia);
@@ -193,7 +197,7 @@ async function buildDocentePerfilSection(algoritmo, modeloLabel, docentesMap) {
     nClusters: Number(exp.n_clusters_encontrados),
     calidadSeparacionPct: exp.silhouette_score != null ? pct(exp.silhouette_score) : null,
     interpretacionCalidad: interpretacionSilhouette(exp.silhouette_score),
-    hiperparametros: exp.hiperparametros || {},
+    hiperparametros: parseJsonField(exp.hiperparametros, {}),
     ejecutadoEn: exp.ejecutado_en,
     grupos,
   };
@@ -382,7 +386,7 @@ export async function obtenerEstadisticasCompletas() {
       nClusters: Number(exp.n_clusters_encontrados),
       calidadSeparacionPct: exp.silhouette_score != null ? pct(exp.silhouette_score) : null,
       grupos: uClusRes.rows.map((c) => {
-        const ctr = c.centroide_original || {};
+        const ctr = parseJsonField(c.centroide_original, {});
         return {
           clusterLabel: Number(c.cluster_label),
           nombre: c.etiqueta_negocio,
@@ -582,15 +586,59 @@ export async function obtenerHistorialModeracion(limit = 30) {
 }
 
 export async function recalcularClustering(adminId = null) {
-  const pythonBin = process.env.ML_PYTHON_BIN || DEFAULT_PYTHON_BIN;
-  const env = {
-    ...process.env,
-    DATABASE_URL: process.env.DATABASE_URL,
-  };
+  // Modo Cloudflare Worker: despachar GitHub Actions con Python scikit-learn real contra D1/Postgres
+  const ghToken = process.env.GITHUB_ML_TOKEN;
+  const ghRepo = process.env.GITHUB_REPO || 'u21205364-stack/proyecto-docenteutp';
+  const ghWorkflow = process.env.GITHUB_ML_WORKFLOW || 'ml-recalcular.yml';
+  const ghRef = process.env.GITHUB_ML_REF || 'feat/nodejs-react-mvp';
+
+  if (process.env.IS_CLOUDFLARE_WORKER === 'true' || (ghToken && !process.env.DATABASE_URL)) {
+    if (!ghToken) {
+      throw new ApiError(
+        501,
+        'Configura GITHUB_ML_TOKEN en Cloudflare para ejecutar el pipeline Python (scikit-learn) vía GitHub Actions.'
+      );
+    }
+    const resp = await fetch(
+      `https://api.github.com/repos/${ghRepo}/actions/workflows/${ghWorkflow}/dispatches`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ghToken}`,
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'DocenteUTP-Worker',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          ref: ghRef,
+          inputs: adminId ? { admin_id: String(adminId) } : {},
+        }),
+      }
+    );
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => '');
+      throw new ApiError(502, `Error al iniciar workflow Python ML (${resp.status}): ${text}`);
+    }
+    return { mode: 'github-actions', triggered: true, workflow: ghWorkflow };
+  }
+
+  // Modo local Node.js: ejecutar Python scikit-learn directamente
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+
+  const execFileAsync = promisify(execFile);
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const mlScriptPath = path.resolve(__dirname, '../../../docenteutp-ml/run_clustering.py');
+  const defaultPythonBin = path.resolve(__dirname, '../../../docenteutp-ml/.venv/bin/python');
+  const pythonBin = process.env.ML_PYTHON_BIN || defaultPythonBin;
+
+  const env = { ...process.env };
   if (adminId) {
     env.ADMIN_ID = String(adminId);
   }
-  const { stdout } = await execFileAsync(pythonBin, [ML_SCRIPT_PATH], {
+  const { stdout } = await execFileAsync(pythonBin, [mlScriptPath], {
     env,
     timeout: 60000,
   });

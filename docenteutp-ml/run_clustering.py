@@ -13,13 +13,13 @@ from __future__ import annotations
 import json
 import os
 import sys
+import urllib.error
+import urllib.request
 import warnings
 from typing import Any
 
 import numpy as np
 import pandas as pd
-import psycopg2
-from psycopg2.extras import execute_values
 from sklearn.cluster import DBSCAN, KMeans, MeanShift, estimate_bandwidth
 from sklearn.decomposition import PCA
 from sklearn.metrics import (
@@ -32,6 +32,45 @@ from sklearn.preprocessing import StandardScaler
 warnings.filterwarnings("ignore")
 
 DEFAULT_DB_URL = "postgresql://dev:dev@localhost:5432/docenteutp"
+
+
+class D1Client:
+    """Cliente REST para Cloudflare D1 (SQLite) sin dependencias externas."""
+
+    def __init__(self, account_id: str, database_id: str, api_token: str) -> None:
+        self.url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/d1/database/{database_id}/query"
+        self.api_token = api_token
+
+    def query(self, sql: str, params: list[Any] | None = None) -> list[dict[str, Any]]:
+        payload: dict[str, Any] = {"sql": sql}
+        if params:
+            payload["params"] = [
+                1 if isinstance(p, bool) and p else (0 if isinstance(p, bool) else p)
+                for p in params
+            ]
+        req = urllib.request.Request(
+            self.url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {self.api_token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="ignore")
+            raise RuntimeError(f"Cloudflare D1 HTTP {exc.code}: {err_body}") from exc
+
+        if not body.get("success"):
+            raise RuntimeError(f"Cloudflare D1 error: {body.get('errors')}")
+        results = body.get("result") or []
+        return results[0].get("results", []) if results else []
+
+    def read_df(self, sql: str) -> pd.DataFrame:
+        return pd.DataFrame(self.query(sql))
 
 
 def safe_metrics(X: np.ndarray, labels: np.ndarray) -> tuple[float | None, float | None, float | None]:
@@ -174,55 +213,86 @@ def persist_experiment(
     centers_scaled: dict[int, np.ndarray],
     centers_orig: dict[int, dict[str, float]],
     ejecutado_por: int | None = None,
+    d1: D1Client | None = None,
 ) -> int:
     """Desactiva experimento previo del mismo par (algoritmo, entidad) e inserta el nuevo."""
-    cur.execute(
-        """
-        UPDATE ml_experimentos
-        SET activo = FALSE
-        WHERE algoritmo = %s AND entidad_objetivo = %s AND activo = TRUE
-        """,
-        (algoritmo, entidad_objetivo),
-    )
-
     sil, db_score, ch_score = safe_metrics(X_scaled, labels)
     n_muestras = int(len(labels))
     unique_clusters = sorted(int(c) for c in np.unique(labels))
     n_clusters = len([c for c in unique_clusters if c != -1])
     n_outliers = int(np.sum(labels == -1))
+    stamp = pd.Timestamp.utcnow().strftime("%Y%m%d%H%M%S")
 
-    # Asegurar nombre único si ya existe un histórico igual
-    cur.execute("SELECT 1 FROM ml_experimentos WHERE nombre = %s", (nombre,))
-    exp_nombre = nombre
-    if cur.fetchone() is not None:
-        exp_nombre = f"{nombre} ({pd.Timestamp.utcnow().strftime('%Y%m%d%H%M%S')})"
-
-    cur.execute(
-        """
-        INSERT INTO ml_experimentos (
-          nombre, algoritmo, entidad_objetivo, hiperparametros, features_usadas,
-          escalador, n_muestras, n_clusters_encontrados, n_outliers,
-          silhouette_score, davies_bouldin_score, calinski_harabasz_score,
-          activo, ejecutado_por
-        ) VALUES (%s, %s, %s, %s::jsonb, %s, 'StandardScaler', %s, %s, %s, %s, %s, %s, TRUE, %s)
-        RETURNING id
-        """,
-        (
-            exp_nombre,
-            algoritmo,
-            entidad_objetivo,
-            json.dumps(hiperparametros),
-            features,
-            n_muestras,
-            n_clusters,
-            n_outliers,
-            sil,
-            db_score,
-            ch_score,
-            ejecutado_por,
-        ),
-    )
-    experimento_id = int(cur.fetchone()[0])
+    if d1 is not None:
+        d1.query(
+            "UPDATE ml_experimentos SET activo = 0 WHERE algoritmo = ? AND entidad_objetivo = ? AND activo = 1",
+            [algoritmo, entidad_objetivo],
+        )
+        exists = d1.query("SELECT 1 FROM ml_experimentos WHERE nombre = ?", [nombre])
+        exp_nombre = f"{nombre} ({stamp})" if exists else nombre
+        rows = d1.query(
+            """
+            INSERT INTO ml_experimentos (
+              nombre, algoritmo, entidad_objetivo, hiperparametros, features_usadas,
+              escalador, n_muestras, n_clusters_encontrados, n_outliers,
+              silhouette_score, davies_bouldin_score, calinski_harabasz_score,
+              activo, ejecutado_por
+            ) VALUES (?, ?, ?, ?, ?, 'StandardScaler', ?, ?, ?, ?, ?, ?, 1, ?)
+            RETURNING id
+            """,
+            [
+                exp_nombre,
+                algoritmo,
+                entidad_objetivo,
+                json.dumps(hiperparametros),
+                json.dumps(features),
+                n_muestras,
+                n_clusters,
+                n_outliers,
+                sil,
+                db_score,
+                ch_score,
+                ejecutado_por,
+            ],
+        )
+        experimento_id = int(rows[0]["id"])
+    else:
+        cur.execute(
+            """
+            UPDATE ml_experimentos
+            SET activo = FALSE
+            WHERE algoritmo = %s AND entidad_objetivo = %s AND activo = TRUE
+            """,
+            (algoritmo, entidad_objetivo),
+        )
+        cur.execute("SELECT 1 FROM ml_experimentos WHERE nombre = %s", (nombre,))
+        exp_nombre = f"{nombre} ({stamp})" if cur.fetchone() is not None else nombre
+        cur.execute(
+            """
+            INSERT INTO ml_experimentos (
+              nombre, algoritmo, entidad_objetivo, hiperparametros, features_usadas,
+              escalador, n_muestras, n_clusters_encontrados, n_outliers,
+              silhouette_score, davies_bouldin_score, calinski_harabasz_score,
+              activo, ejecutado_por
+            ) VALUES (%s, %s, %s, %s::jsonb, %s, 'StandardScaler', %s, %s, %s, %s, %s, %s, TRUE, %s)
+            RETURNING id
+            """,
+            (
+                exp_nombre,
+                algoritmo,
+                entidad_objetivo,
+                json.dumps(hiperparametros),
+                features,
+                n_muestras,
+                n_clusters,
+                n_outliers,
+                sil,
+                db_score,
+                ch_score,
+                ejecutado_por,
+            ),
+        )
+        experimento_id = int(cur.fetchone()[0])
 
     # Proyección PCA 2D para trazabilidad en BD
     n_comp = min(2, X_scaled.shape[1], X_scaled.shape[0])
@@ -254,21 +324,35 @@ def persist_experiment(
                 desc,
                 tamano,
                 json.dumps(c_orig),
-                c_scaled_list,
+                json.dumps(c_scaled_list) if d1 is not None and c_scaled_list is not None else c_scaled_list,
                 radio,
             )
         )
 
-    execute_values(
-        cur,
-        """
-        INSERT INTO ml_clusters (
-          experimento_id, cluster_label, etiqueta_negocio, descripcion,
-          tamano, centroide_original, centroide_escalado, radio_dispersion
-        ) VALUES %s
-        """,
-        cluster_rows,
-    )
+    if d1 is not None:
+        for row in cluster_rows:
+            d1.query(
+                """
+                INSERT INTO ml_clusters (
+                  experimento_id, cluster_label, etiqueta_negocio, descripcion,
+                  tamano, centroide_original, centroide_escalado, radio_dispersion
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                list(row),
+            )
+    else:
+        from psycopg2.extras import execute_values
+
+        execute_values(
+            cur,
+            """
+            INSERT INTO ml_clusters (
+              experimento_id, cluster_label, etiqueta_negocio, descripcion,
+              tamano, centroide_original, centroide_escalado, radio_dispersion
+            ) VALUES %s
+            """,
+            cluster_rows,
+        )
 
     # Calcular distancias y probabilidades de pertenencia para cada muestra
     valid_centers = [(k, v) for k, v in centers_scaled.items() if k != -1]
@@ -302,7 +386,7 @@ def persist_experiment(
                 None,
                 res_id,
                 usr_id,
-                is_out,
+                (1 if is_out else 0) if d1 is not None else is_out,
                 dist,
                 prob,
                 float(round(float(pca_coords[idx, 0]), 4)),
@@ -311,24 +395,56 @@ def persist_experiment(
             )
         )
 
-    execute_values(
-        cur,
-        """
-        INSERT INTO ml_asignaciones (
-          experimento_id, cluster_label, docente_id, curso_id, resena_id, usuario_id,
-          es_outlier, distancia_centroide, probabilidad_pertenencia,
-          pca_x, pca_y, vector_features
-        ) VALUES %s
-        """,
-        asig_rows,
-    )
+    if d1 is not None:
+        # Insertar en lotes de 40 para respetar límites de parámetros por consulta en D1
+        batch_size = 40
+        for i in range(0, len(asig_rows), batch_size):
+            batch = asig_rows[i : i + batch_size]
+            placeholders = ", ".join(["(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"] * len(batch))
+            flat = [val for row in batch for val in row]
+            d1.query(
+                f"""
+                INSERT INTO ml_asignaciones (
+                  experimento_id, cluster_label, docente_id, curso_id, resena_id, usuario_id,
+                  es_outlier, distancia_centroide, probabilidad_pertenencia,
+                  pca_x, pca_y, vector_features
+                ) VALUES {placeholders}
+                """,
+                flat,
+            )
+    else:
+        from psycopg2.extras import execute_values
+
+        execute_values(
+            cur,
+            """
+            INSERT INTO ml_asignaciones (
+              experimento_id, cluster_label, docente_id, curso_id, resena_id, usuario_id,
+              es_outlier, distancia_centroide, probabilidad_pertenencia,
+              pca_x, pca_y, vector_features
+            ) VALUES %s
+            """,
+            asig_rows,
+        )
     return experimento_id
 
 
-def run_all(db_url: str, admin_id: int | None = None) -> dict[str, Any]:
-    conn = psycopg2.connect(db_url)
-    conn.autocommit = False
-    try:
+def run_all(db_url: str, admin_id: int | None = None, d1_client: D1Client | None = None) -> dict[str, Any]:
+    conn = None
+    cur = None
+    if d1_client is not None:
+        df_doc = d1_client.read_df(
+            "SELECT * FROM vw_ml_docentes_features WHERE tiene_suficientes_datos = 1 ORDER BY docente_id"
+        )
+        df_res = d1_client.read_df("SELECT * FROM vw_ml_resenas_features ORDER BY resena_id")
+        df_usr = d1_client.read_df(
+            "SELECT * FROM vw_ml_usuarios_features WHERE tiene_actividad = 1 ORDER BY usuario_id"
+        )
+    else:
+        import psycopg2
+
+        conn = psycopg2.connect(db_url)
+        conn.autocommit = False
         df_doc = pd.read_sql(
             "SELECT * FROM vw_ml_docentes_features WHERE tiene_suficientes_datos = TRUE ORDER BY docente_id",
             conn,
@@ -338,8 +454,9 @@ def run_all(db_url: str, admin_id: int | None = None) -> dict[str, Any]:
             "SELECT * FROM vw_ml_usuarios_features WHERE tiene_actividad = TRUE ORDER BY usuario_id",
             conn,
         )
-
         cur = conn.cursor()
+
+    try:
         summary: dict[str, Any] = {}
 
         # ------------------------------------------------------------------
@@ -398,6 +515,7 @@ def run_all(db_url: str, admin_id: int | None = None) -> dict[str, Any]:
             centers_scaled=km_doc_c_scaled,
             centers_orig=km_doc_c_orig,
             ejecutado_por=admin_id,
+            d1=d1_client,
         )
         summary["kmeans_docentes"] = {"experimento_id": exp_km_doc, "k": k_doc, "n": len(df_doc)}
 
@@ -458,6 +576,7 @@ def run_all(db_url: str, admin_id: int | None = None) -> dict[str, Any]:
             centers_scaled=km_usr_c_scaled,
             centers_orig=km_usr_c_orig,
             ejecutado_por=admin_id,
+            d1=d1_client,
         )
         summary["kmeans_usuarios"] = {"experimento_id": exp_km_usr, "k": k_usr, "n": len(df_usr)}
 
@@ -498,6 +617,7 @@ def run_all(db_url: str, admin_id: int | None = None) -> dict[str, Any]:
             centers_scaled=ms_c_scaled,
             centers_orig=ms_c_orig,
             ejecutado_por=admin_id,
+            d1=d1_client,
         )
         summary["meanshift_docentes"] = {
             "experimento_id": exp_ms_doc,
@@ -546,6 +666,7 @@ def run_all(db_url: str, admin_id: int | None = None) -> dict[str, Any]:
             centers_scaled=db_doc_c_scaled,
             centers_orig=db_doc_c_orig,
             ejecutado_por=admin_id,
+            d1=d1_client,
         )
         summary["dbscan_docentes"] = {
             "experimento_id": exp_db_doc,
@@ -596,15 +717,23 @@ def run_all(db_url: str, admin_id: int | None = None) -> dict[str, Any]:
             centers_scaled=db_res_c_scaled,
             centers_orig=db_res_c_orig,
             ejecutado_por=admin_id,
+            d1=d1_client,
         )
 
         # Sincronizar bandera es_anomalia_ml en resenas para outliers detectados por DBSCAN
         outlier_res_ids = [int(rid) for rid, lbl in zip(df_res["resena_id"], db_res_labels) if lbl == -1]
         if outlier_res_ids:
-            cur.execute(
-                "UPDATE resenas SET es_anomalia_ml = TRUE WHERE id = ANY(%s) AND es_anomalia_ml = FALSE",
-                (outlier_res_ids,),
-            )
+            if d1_client is not None:
+                placeholders = ", ".join(["?"] * len(outlier_res_ids))
+                d1_client.query(
+                    f"UPDATE resenas SET es_anomalia_ml = 1 WHERE id IN ({placeholders}) AND es_anomalia_ml = 0",
+                    outlier_res_ids,
+                )
+            else:
+                cur.execute(
+                    "UPDATE resenas SET es_anomalia_ml = TRUE WHERE id = ANY(%s) AND es_anomalia_ml = FALSE",
+                    (outlier_res_ids,),
+                )
 
         summary["dbscan_resenas"] = {
             "experimento_id": exp_db_res,
@@ -612,18 +741,29 @@ def run_all(db_url: str, admin_id: int | None = None) -> dict[str, Any]:
             "n": len(df_res),
         }
 
-        conn.commit()
+        if conn is not None:
+            conn.commit()
         return summary
     except Exception:
-        conn.rollback()
+        if conn is not None:
+            conn.rollback()
         raise
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 if __name__ == "__main__":
-    database_url = os.environ.get("DATABASE_URL", DEFAULT_DB_URL)
+    driver = os.environ.get("DB_DRIVER", "postgres").lower()
     admin_env = os.environ.get("ADMIN_ID")
     admin_id = int(admin_env) if admin_env and admin_env.isdigit() else None
-    result = run_all(database_url, admin_id=admin_id)
+
+    if driver == "d1":
+        acc = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+        db_id = os.environ["CLOUDFLARE_D1_DATABASE_ID"]
+        tok = os.environ["CLOUDFLARE_API_TOKEN"]
+        result = run_all("", admin_id=admin_id, d1_client=D1Client(acc, db_id, tok))
+    else:
+        database_url = os.environ.get("DATABASE_URL", DEFAULT_DB_URL)
+        result = run_all(database_url, admin_id=admin_id)
     print(json.dumps(result, ensure_ascii=False, indent=2))

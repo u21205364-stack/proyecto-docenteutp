@@ -1,0 +1,35 @@
+name: ML Clustering (Python scikit-learn)
+
+on:
+  workflow_dispatch:
+    inputs:
+      admin_id:
+        description: "ID del administrador que solicitó el recálculo"
+        required: false
+        default: ""
+
+jobs:
+  run-clustering:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install ML dependencies
+        run: pip install -r docenteutp-ml/requirements.txt
+
+      - name: Execute K-Means, Mean Shift & DBSCAN pipeline
+        env:
+          DB_DRIVER: ${{ vars.DB_DRIVER || 'd1' }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
+          ADMIN_ID: ${{ github.event.inputs.admin_id }}
+        run: python docenteutp-ml/run_clustering.py
