@@ -196,6 +196,10 @@ async function buildDocentePerfilSection(algoritmo, modeloLabel, docentesMap) {
     nMuestras: Number(exp.n_muestras),
     nClusters: Number(exp.n_clusters_encontrados),
     calidadSeparacionPct: exp.silhouette_score != null ? pct(exp.silhouette_score) : null,
+    silhouetteScore: exp.silhouette_score != null ? round2(exp.silhouette_score) : null,
+    daviesBouldinScore: exp.davies_bouldin_score != null ? round2(exp.davies_bouldin_score) : null,
+    calinskiHarabaszScore: exp.calinski_harabasz_score != null ? round2(exp.calinski_harabasz_score) : null,
+    nOutliers: Number(exp.n_outliers || 0),
     interpretacionCalidad: interpretacionSilhouette(exp.silhouette_score),
     hiperparametros: parseJsonField(exp.hiperparametros, {}),
     ejecutadoEn: exp.ejecutado_en,
@@ -248,6 +252,8 @@ export async function obtenerEstadisticasCompletas() {
       km.etiqueta_negocio AS perfil_kmeans,
       ms.cluster_label AS perfil_meanshift_id,
       ms.etiqueta_negocio AS perfil_meanshift,
+      db.cluster_label AS perfil_dbscan_id,
+      db.etiqueta_negocio AS perfil_dbscan,
       COALESCE(db.es_outlier, FALSE) AS es_outlier_dbscan
     FROM vw_docentes_resumen v
     JOIN vw_ml_docentes_features mf ON mf.docente_id = v.id
@@ -282,15 +288,18 @@ export async function obtenerEstadisticasCompletas() {
     perfilKmeans: d.perfil_kmeans || 'Sin clasificar',
     perfilMeanshiftId: d.perfil_meanshift_id != null ? Number(d.perfil_meanshift_id) : null,
     perfilMeanshift: d.perfil_meanshift || 'Sin clasificar',
+    perfilDbscanId: d.perfil_dbscan_id != null ? Number(d.perfil_dbscan_id) : null,
+    perfilDbscan: d.perfil_dbscan || 'Sin clasificar',
     esOutlierDbscan: Boolean(d.es_outlier_dbscan),
   }));
 
   const docentesMap = new Map(mapaDocentes.map((d) => [d.id, d]));
 
-  // 3. Segmentación Docente (K-Means y Mean Shift)
-  const [kmeansDocentes, meanshiftDocentes] = await Promise.all([
-    buildDocentePerfilSection('KMEANS', 'Perfiles Principales (K-Means)', docentesMap),
-    buildDocentePerfilSection('MEAN_SHIFT', 'Modos Naturales (Mean Shift)', docentesMap),
+  // 3. Segmentación Docente (K-Means, Mean Shift y DBSCAN)
+  const [kmeansDocentes, meanshiftDocentes, dbscanDocentes] = await Promise.all([
+    buildDocentePerfilSection('KMEANS', 'K-Means (k=4)', docentesMap),
+    buildDocentePerfilSection('MEAN_SHIFT', 'Mean Shift (automático)', docentesMap),
+    buildDocentePerfilSection('DBSCAN', 'DBSCAN (densidad + outliers)', docentesMap),
   ]);
 
   // 4. Distribuciones por Sede, Facultad, Modalidad, Periodo y Dificultad
@@ -385,6 +394,9 @@ export async function obtenerEstadisticasCompletas() {
       nMuestras: Number(exp.n_muestras),
       nClusters: Number(exp.n_clusters_encontrados),
       calidadSeparacionPct: exp.silhouette_score != null ? pct(exp.silhouette_score) : null,
+      silhouetteScore: exp.silhouette_score != null ? round2(exp.silhouette_score) : null,
+      daviesBouldinScore: exp.davies_bouldin_score != null ? round2(exp.davies_bouldin_score) : null,
+      hiperparametros: parseJsonField(exp.hiperparametros, {}),
       grupos: uClusRes.rows.map((c) => {
         const ctr = parseJsonField(c.centroide_original, {});
         return {
@@ -443,12 +455,13 @@ export async function obtenerEstadisticasCompletas() {
       ORDER BY va.resena_id DESC
     `),
     query(`
-      SELECT e.n_muestras, e.n_outliers,
+      SELECT e.n_muestras, e.n_outliers, e.n_clusters_encontrados,
+             e.silhouette_score, e.davies_bouldin_score, e.hiperparametros,
              COALESCE((
                SELECT SUM(c.tamano)::int
                FROM ml_clusters c
                WHERE c.experimento_id = e.id
-                 AND c.etiqueta_negocio ILIKE '%Promocional%'
+                 AND c.etiqueta_negocio LIKE '%Promocional%'
              ), 0) AS promocionales
       FROM ml_experimentos e
       WHERE e.algoritmo = 'DBSCAN' AND e.entidad_objetivo = 'RESENA' AND e.activo = TRUE
@@ -476,6 +489,7 @@ export async function obtenerEstadisticasCompletas() {
     perfilesDocentes: {
       kmeans: kmeansDocentes,
       meanshift: meanshiftDocentes,
+      dbscan: dbscanDocentes,
     },
     mapaDocentes,
     distribuciones: {
@@ -536,9 +550,13 @@ export async function obtenerEstadisticasCompletas() {
       })),
       resenasAnomalasResumen: {
         totalAnalizadas: Number(resMeta.n_muestras || 0),
+        totalClusters: Number(resMeta.n_clusters_encontrados || 0),
         totalAnomalasDetectadas: Number(resMeta.n_outliers || 0),
         totalPromocionalesDetectadas: Number(resMeta.promocionales || 0),
         totalAnomalasPendientes: anomResRes.rows.filter((r) => r.estado === 'PENDIENTE').length,
+        silhouetteScore: resMeta.silhouette_score != null ? round2(resMeta.silhouette_score) : null,
+        daviesBouldinScore: resMeta.davies_bouldin_score != null ? round2(resMeta.davies_bouldin_score) : null,
+        hiperparametros: parseJsonField(resMeta.hiperparametros, {}),
       },
       muestraAnomalas: anomResRes.rows.map((r) => ({
         resenaId: Number(r.resena_id),

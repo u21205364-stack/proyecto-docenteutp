@@ -195,7 +195,11 @@ export interface PerfilDocenteModelo {
   experimentoId: number;
   nMuestras: number;
   nClusters: number;
+  nOutliers?: number;
   calidadSeparacionPct: number | null;
+  silhouetteScore?: number | null;
+  daviesBouldinScore?: number | null;
+  calinskiHarabaszScore?: number | null;
   interpretacionCalidad: string;
   hiperparametros: Record<string, unknown>;
   ejecutadoEn: string;
@@ -226,6 +230,8 @@ export interface MapaDocentePoint {
   perfilKmeans: string;
   perfilMeanshiftId: number | null;
   perfilMeanshift: string;
+  perfilDbscanId?: number | null;
+  perfilDbscan?: string;
   esOutlierDbscan: boolean;
 }
 
@@ -286,6 +292,7 @@ export interface EstadisticasResponse {
   perfilesDocentes: {
     kmeans: PerfilDocenteModelo | null;
     meanshift: PerfilDocenteModelo | null;
+    dbscan?: PerfilDocenteModelo | null;
   };
   mapaDocentes: MapaDocentePoint[];
   distribuciones: {
@@ -334,15 +341,22 @@ export interface EstadisticasResponse {
     nMuestras: number;
     nClusters: number;
     calidadSeparacionPct: number | null;
+    silhouetteScore?: number | null;
+    daviesBouldinScore?: number | null;
+    hiperparametros?: Record<string, unknown>;
     grupos: PerfilEstudianteGrupo[];
   } | null;
   alertasCalidad: {
     docentesAtipicos: AlertaDocente[];
     resenasAnomalasResumen: {
       totalAnalizadas: number;
+      totalClusters?: number;
       totalAnomalasDetectadas: number;
       totalPromocionalesDetectadas: number;
       totalAnomalasPendientes: number;
+      silhouetteScore?: number | null;
+      daviesBouldinScore?: number | null;
+      hiperparametros?: Record<string, unknown>;
     };
     muestraAnomalas: AlertaResena[];
   };

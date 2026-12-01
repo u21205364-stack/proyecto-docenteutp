@@ -19,8 +19,31 @@ import {
 import { estadisticasApi } from '../services/api';
 import type { EstadisticasResponse, MapaDocentePoint, PerfilDocenteGrupo } from '../types/api';
 
-type ModeloKey = 'kmeans' | 'meanshift';
+type ModeloKey = 'kmeans' | 'meanshift' | 'dbscan';
 type ScatterMode = 'calificacion_horas' | 'claridad_empatia';
+
+function formatModelMeta(modelo: ModeloKey, m: { nClusters: number; nOutliers?: number; silhouetteScore?: number | null; daviesBouldinScore?: number | null; hiperparametros?: Record<string, unknown> }) {
+  const hp = m.hiperparametros || {};
+  if (modelo === 'kmeans') {
+    return {
+      titulo: 'K-Means',
+      params: `k = ${hp.n_clusters ?? m.nClusters}`,
+      tipo: 'Clustering particional (centroides)',
+    };
+  }
+  if (modelo === 'meanshift') {
+    return {
+      titulo: 'Mean Shift',
+      params: `bandwidth = ${hp.bandwidth ?? 'auto'} (quantile ${hp.quantile ?? 0.22})`,
+      tipo: 'Clustering basado en densidad (modas)',
+    };
+  }
+  return {
+    titulo: 'DBSCAN',
+    params: `eps = ${hp.eps ?? 1.7}, min_samples = ${hp.min_samples ?? 3}`,
+    tipo: 'Clustering por densidad + detección de ruido (-1)',
+  };
+}
 
 const PROFILE_PALETTE = [
   { color: '#065f46', bg: '#e8f0ec', border: '#b7d7c7' }, // Excelencia
@@ -64,7 +87,9 @@ export function StatisticsPage() {
 
   const activeModel = useMemo(() => {
     if (!data) return null;
-    return modelo === 'kmeans' ? data.perfilesDocentes.kmeans : data.perfilesDocentes.meanshift;
+    if (modelo === 'kmeans') return data.perfilesDocentes.kmeans;
+    if (modelo === 'meanshift') return data.perfilesDocentes.meanshift;
+    return data.perfilesDocentes.dbscan || null;
   }, [data, modelo]);
 
   useEffect(() => {
@@ -199,38 +224,72 @@ export function StatisticsPage() {
         </div>
       </div>
 
-      {/* Section 1: Perfiles Docentes (K-Means + Mean Shift) */}
+      {/* Section 1: Perfiles Docentes (K-Means + Mean Shift + DBSCAN) */}
       {activeModel && (
         <section style={{ marginBottom: 28 }}>
-          <div className="section-header" style={{ marginBottom: 14 }}>
-            <div>
-              <h2 style={{ fontSize: 22, fontWeight: 700 }}>
-                ¿Qué tipo de docente estás buscando?
-              </h2>
-              <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--ink-muted)' }}>
-                Agrupación automática por desempeño, claridad, empatía, carga de estudio y recomendación
-                {activeModel.calidadSeparacionPct
-                  ? ` · ${activeModel.interpretacionCalidad} (${activeModel.calidadSeparacionPct}%)`
-                  : ''}
-              </p>
-            </div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className={`filter-chip ${modelo === 'kmeans' ? 'active' : ''}`}
-                onClick={() => setModelo('kmeans')}
-              >
-                4 Perfiles Principales (K-Means)
-              </button>
-              <button
-                type="button"
-                className={`filter-chip ${modelo === 'meanshift' ? 'active' : ''}`}
-                onClick={() => setModelo('meanshift')}
-              >
-                6 Modos Específicos (Mean Shift)
-              </button>
-            </div>
-          </div>
+          {(() => {
+            const meta = formatModelMeta(modelo, activeModel);
+            return (
+              <div className="section-header" style={{ marginBottom: 14 }}>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+                    <span className="pill-verified" style={{ fontSize: 11.5 }}>
+                      Modelo activo: {meta.titulo} ({meta.params})
+                    </span>
+                    {activeModel.silhouetteScore != null && (
+                      <span className="pill-tag" style={{ fontSize: 11.5 }}>
+                        Silhouette: {activeModel.silhouetteScore.toFixed(3)}
+                      </span>
+                    )}
+                    {activeModel.daviesBouldinScore != null && (
+                      <span className="pill-tag" style={{ fontSize: 11.5 }}>
+                        Davies-Bouldin: {activeModel.daviesBouldinScore.toFixed(3)}
+                      </span>
+                    )}
+                    {Number(activeModel.nOutliers || 0) > 0 && (
+                      <span className="status-badge status-RECHAZADA" style={{ fontSize: 11.5 }}>
+                        Outliers (-1): {activeModel.nOutliers}
+                      </span>
+                    )}
+                  </div>
+                  <h2 style={{ fontSize: 22, fontWeight: 700 }}>
+                    ¿Qué tipo de docente estás buscando?
+                  </h2>
+                  <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--ink-muted)' }}>
+                    {meta.tipo} sobre {activeModel.nMuestras} docentes · {activeModel.nClusters} grupos
+                    {activeModel.calidadSeparacionPct
+                      ? ` · ${activeModel.interpretacionCalidad} (${activeModel.calidadSeparacionPct}%)`
+                      : ''}
+                  </p>
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className={`filter-chip ${modelo === 'kmeans' ? 'active' : ''}`}
+                    onClick={() => setModelo('kmeans')}
+                  >
+                    K-Means (4 perfiles)
+                  </button>
+                  <button
+                    type="button"
+                    className={`filter-chip ${modelo === 'meanshift' ? 'active' : ''}`}
+                    onClick={() => setModelo('meanshift')}
+                  >
+                    Mean Shift (6 modos)
+                  </button>
+                  {data.perfilesDocentes.dbscan && (
+                    <button
+                      type="button"
+                      className={`filter-chip ${modelo === 'dbscan' ? 'active' : ''}`}
+                      onClick={() => setModelo('dbscan')}
+                    >
+                      DBSCAN (densidad + outliers)
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="stats-profile-grid">
             {activeModel.grupos.map((g, idx) => {
@@ -348,11 +407,19 @@ export function StatisticsPage() {
       <section className="card card-pad" style={{ marginBottom: 28 }}>
         <div className="section-header" style={{ marginBottom: 14 }}>
           <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+              <span className="pill-verified" style={{ fontSize: 11.5 }}>
+                Gráfico de clústeres: {modelo === 'kmeans' ? 'K-Means (k=4)' : modelo === 'meanshift' ? 'Mean Shift' : 'DBSCAN (eps=1.7, min_samples=3)'}
+              </span>
+              <span className="status-badge status-RECHAZADA" style={{ fontSize: 11.5 }}>
+                Borde rojo punteado = Outliers DBSCAN (-1)
+              </span>
+            </div>
             <h2 style={{ fontSize: 20, fontWeight: 700 }}>
-              Mapa Visual de Docentes (ejes reales)
+              Mapa Visual de Clústeres Docentes ({modelo === 'kmeans' ? 'K-Means' : modelo === 'meanshift' ? 'Mean Shift' : 'DBSCAN'})
             </h2>
             <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--ink-muted)' }}>
-              Pasa el cursor sobre cualquier punto para ver al docente y haz clic para abrir su perfil.
+              Proyección sobre ejes reales. Pasa el cursor sobre cualquier punto para ver al docente y haz clic para abrir su perfil.
             </p>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -447,8 +514,18 @@ export function StatisticsPage() {
               {/* Points */}
               {mapaDocentes.map((d) => {
                 const { x, y } = getCoords(d);
-                const perfilNombre = modelo === 'kmeans' ? d.perfilKmeans : d.perfilMeanshift;
-                const clusterVal = modelo === 'kmeans' ? d.perfilKmeansId : d.perfilMeanshiftId;
+                const perfilNombre =
+                  modelo === 'kmeans'
+                    ? d.perfilKmeans
+                    : modelo === 'meanshift'
+                    ? d.perfilMeanshift
+                    : d.perfilDbscan || 'Sin clasificar';
+                const clusterVal =
+                  modelo === 'kmeans'
+                    ? d.perfilKmeansId
+                    : modelo === 'meanshift'
+                    ? d.perfilMeanshiftId
+                    : (d.perfilDbscanId ?? null);
                 const st = getProfileStyle(perfilNombre, clusterVal || 0);
                 const dimmed = selectedCluster !== null && clusterVal !== selectedCluster;
                 const isHovered = hoveredDoc?.id === d.id;
@@ -696,13 +773,28 @@ export function StatisticsPage() {
         <section style={{ marginBottom: 28 }}>
           <div className="section-header" style={{ marginBottom: 14 }}>
             <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+                <span className="pill-verified" style={{ fontSize: 11.5 }}>
+                  Modelo: K-Means (k={perfilesEstudiantes.nClusters})
+                </span>
+                {perfilesEstudiantes.silhouetteScore != null && (
+                  <span className="pill-tag" style={{ fontSize: 11.5 }}>
+                    Silhouette: {perfilesEstudiantes.silhouetteScore.toFixed(3)}
+                  </span>
+                )}
+                {perfilesEstudiantes.daviesBouldinScore != null && (
+                  <span className="pill-tag" style={{ fontSize: 11.5 }}>
+                    Davies-Bouldin: {perfilesEstudiantes.daviesBouldinScore.toFixed(3)}
+                  </span>
+                )}
+              </div>
               <h2 style={{ fontSize: 20, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Users size={20} color="#2b5c8f" />
-                <span>¿Cómo evalúa la comunidad estudiantil?</span>
+                <span>¿Cómo evalúa la comunidad estudiantil? (K-Means Usuarios)</span>
               </h2>
               <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--ink-muted)' }}>
                 Segmentación K-Means sobre {perfilesEstudiantes.nMuestras} cuentas estudiantiles activas
-                para entender quiénes publican y cómo cambia el rigor según el ciclo.
+                (<code>vw_ml_usuarios_features</code>) para entender cómo cambia el rigor según el ciclo.
               </p>
             </div>
           </div>
@@ -757,9 +849,19 @@ export function StatisticsPage() {
       )}
 
       {/* Section 5: Control de Calidad y Casos Atípicos (DBSCAN) */}
-      <section className="card card-pad">
+      <section className="card card-pad" style={{ marginBottom: 28 }}>
         <div className="section-header" style={{ marginBottom: 14 }}>
           <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+              <span className="pill-verified" style={{ fontSize: 11.5 }}>
+                Modelo: DBSCAN (Docentes: eps=1.7, min_samples=3 · Reseñas: eps=2.0, min_samples=6)
+              </span>
+              {alertasCalidad.resenasAnomalasResumen.silhouetteScore != null && (
+                <span className="pill-tag" style={{ fontSize: 11.5 }}>
+                  Silhouette Reseñas: {alertasCalidad.resenasAnomalasResumen.silhouetteScore.toFixed(3)}
+                </span>
+              )}
+            </div>
             <h2 style={{ fontSize: 20, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
               <ShieldCheck size={20} color="#065f46" />
               <span>Control de Calidad y Detección de Casos Atípicos (DBSCAN)</span>
@@ -839,6 +941,88 @@ export function StatisticsPage() {
             Todas las reseñas marcadas como spam o ráfagas coordinadas permanecen ocultas en la{' '}
             <strong>cola de moderación</strong> hasta ser revisadas por Coordinación Académica UTP.
           </span>
+        </div>
+      </section>
+
+      {/* Section 6: Resumen Comparativo de Modelos ML Activos */}
+      <section className="card">
+        <div style={{ padding: '18px 22px', borderBottom: '1px solid var(--border)' }}>
+          <h2 style={{ fontSize: 18, fontWeight: 700 }}>
+            Comparativa Técnica de Modelos de Clustering Activos
+          </h2>
+          <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--ink-muted)' }}>
+            Resumen de los algoritmos Scikit-Learn ejecutados sobre las vistas analíticas de DocenteUTP.
+          </p>
+        </div>
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Algoritmo</th>
+                <th>Entidad / Vista</th>
+                <th>Hiperparámetros</th>
+                <th>Grupos</th>
+                <th>Outliers (-1)</th>
+                <th>Silhouette</th>
+                <th>Davies-Bouldin</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.perfilesDocentes.kmeans && (
+                <tr>
+                  <td><strong>K-Means</strong></td>
+                  <td>Docentes (<code>vw_ml_docentes_features</code>)</td>
+                  <td>k = {data.perfilesDocentes.kmeans.nClusters}</td>
+                  <td>{data.perfilesDocentes.kmeans.nClusters}</td>
+                  <td>0</td>
+                  <td>{data.perfilesDocentes.kmeans.silhouetteScore?.toFixed(3) ?? '—'}</td>
+                  <td>{data.perfilesDocentes.kmeans.daviesBouldinScore?.toFixed(3) ?? '—'}</td>
+                </tr>
+              )}
+              {data.perfilesDocentes.meanshift && (
+                <tr>
+                  <td><strong>Mean Shift</strong></td>
+                  <td>Docentes (<code>vw_ml_docentes_features</code>)</td>
+                  <td>bandwidth = {String((data.perfilesDocentes.meanshift.hiperparametros as Record<string, unknown>)?.bandwidth ?? 'auto')}</td>
+                  <td>{data.perfilesDocentes.meanshift.nClusters}</td>
+                  <td>0</td>
+                  <td>{data.perfilesDocentes.meanshift.silhouetteScore?.toFixed(3) ?? '—'}</td>
+                  <td>{data.perfilesDocentes.meanshift.daviesBouldinScore?.toFixed(3) ?? '—'}</td>
+                </tr>
+              )}
+              {data.perfilesDocentes.dbscan && (
+                <tr>
+                  <td><strong>DBSCAN</strong></td>
+                  <td>Docentes (<code>vw_ml_docentes_features</code>)</td>
+                  <td>eps = 1.7, min_samples = 3</td>
+                  <td>{data.perfilesDocentes.dbscan.nClusters}</td>
+                  <td>{data.perfilesDocentes.dbscan.nOutliers ?? 4}</td>
+                  <td>{data.perfilesDocentes.dbscan.silhouetteScore?.toFixed(3) ?? '—'}</td>
+                  <td>{data.perfilesDocentes.dbscan.daviesBouldinScore?.toFixed(3) ?? '—'}</td>
+                </tr>
+              )}
+              {perfilesEstudiantes && (
+                <tr>
+                  <td><strong>K-Means</strong></td>
+                  <td>Estudiantes (<code>vw_ml_usuarios_features</code>)</td>
+                  <td>k = {perfilesEstudiantes.nClusters}</td>
+                  <td>{perfilesEstudiantes.nClusters}</td>
+                  <td>0</td>
+                  <td>{perfilesEstudiantes.silhouetteScore?.toFixed(3) ?? '—'}</td>
+                  <td>{perfilesEstudiantes.daviesBouldinScore?.toFixed(3) ?? '—'}</td>
+                </tr>
+              )}
+              <tr>
+                <td><strong>DBSCAN</strong></td>
+                <td>Reseñas (<code>vw_ml_resenas_features</code>)</td>
+                <td>eps = 2.0, min_samples = 6</td>
+                <td>{alertasCalidad.resenasAnomalasResumen.totalClusters || 3}</td>
+                <td>{alertasCalidad.resenasAnomalasResumen.totalAnomalasDetectadas}</td>
+                <td>{alertasCalidad.resenasAnomalasResumen.silhouetteScore?.toFixed(3) ?? '—'}</td>
+                <td>{alertasCalidad.resenasAnomalasResumen.daviesBouldinScore?.toFixed(3) ?? '—'}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </section>
     </div>
