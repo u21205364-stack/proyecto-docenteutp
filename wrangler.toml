@@ -18,4 +18,4 @@ run_worker_first = ["/api/*"]
 [[d1_databases]]
 binding = "DB"
 database_name = "docenteutp-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "432d7ce5-49a7-4dea-9685-5419f2c266de"

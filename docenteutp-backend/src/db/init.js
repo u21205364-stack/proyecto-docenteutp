@@ -7,11 +7,12 @@ import { closePool, getPool } from './pool.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SQL_DIR = path.resolve(__dirname, '../../sql');
 
-export async function initDatabase(pool = getPool()) {
+export async function initDatabase(pool) {
+  const activePool = pool || (await getPool());
   const fullSchemaPath = path.join(SQL_DIR, 'docenteutp_schema.sql');
   try {
     const fullSql = await fs.readFile(fullSchemaPath, 'utf8');
-    await pool.query(fullSql);
+    await activePool.query(fullSql);
     return;
   } catch (err) {
     if (err?.code !== 'ENOENT') throw err;
@@ -19,8 +20,8 @@ export async function initDatabase(pool = getPool()) {
 
   const schemaSql = await fs.readFile(path.join(SQL_DIR, 'schema.sql'), 'utf8');
   const seedSql = await fs.readFile(path.join(SQL_DIR, 'seed.sql'), 'utf8');
-  await pool.query(schemaSql);
-  await pool.query(seedSql);
+  await activePool.query(schemaSql);
+  await activePool.query(seedSql);
 }
 
 const isDirectExecution = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

@@ -1,7 +1,4 @@
-import pg from 'pg';
 import { createD1Pool } from './d1Adapter.js';
-
-const { Pool } = pg;
 
 let activePool = null;
 let activeDriver = null;
@@ -11,7 +8,7 @@ export function getDbDriver() {
   return (process.env.DB_DRIVER || 'postgres').toLowerCase();
 }
 
-export function getPool() {
+export async function getPool() {
   if (!activePool) {
     const driver = getDbDriver();
     if (driver === 'd1') {
@@ -21,6 +18,8 @@ export function getPool() {
     if (!connectionString) {
       throw new Error('DATABASE_URL no está configurada. Define DATABASE_URL en tu archivo .env.');
     }
+    const { default: pg } = await import('pg');
+    const { Pool } = pg;
     activePool = new Pool({
       connectionString,
       ssl: process.env.PG_SSL === 'true' ? { rejectUnauthorized: false } : false,
@@ -41,7 +40,8 @@ export function setD1Database(d1Binding) {
 }
 
 export async function query(text, params = []) {
-  return getPool().query(text, params);
+  const pool = await getPool();
+  return pool.query(text, params);
 }
 
 export async function closePool() {

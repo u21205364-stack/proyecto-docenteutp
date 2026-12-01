@@ -16,7 +16,7 @@ before(async () => {
   const testDbUrl = process.env.TEST_DATABASE_URL || 'postgresql://dev:dev@localhost:5432/docenteutp_test';
   process.env.DATABASE_URL = testDbUrl;
 
-  const pool = getPool();
+  const pool = await getPool();
   await initDatabase(pool);
   // Limpiar datos de pruebas previas idempotentes
   await query('DELETE FROM usuarios WHERE correo = $1', [TEST_USER_EMAIL]);
