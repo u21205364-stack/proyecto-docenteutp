@@ -417,7 +417,7 @@ export async function obtenerEstadisticasCompletas() {
   }
 
   // 6. Alertas de Calidad y Anomalías (DBSCAN Docentes + Reseñas)
-  const [outliersDocRes, anomResRes, resExpRes] = await Promise.all([
+  const [outliersDocRes, anomResRes, resExpRes, resMapaRes, resClustersRes] = await Promise.all([
     query(`
       SELECT
         vc.docente_id,
@@ -466,6 +466,26 @@ export async function obtenerEstadisticasCompletas() {
       FROM ml_experimentos e
       WHERE e.algoritmo = 'DBSCAN' AND e.entidad_objetivo = 'RESENA' AND e.activo = TRUE
       LIMIT 1
+    `),
+    query(`
+      SELECT
+        a.resena_id AS id,
+        r.calificacion_promedio AS cal,
+        r.horas_estudio_semanal AS hrs,
+        a.cluster_label AS label,
+        a.es_outlier AS outlier
+      FROM ml_asignaciones a
+      JOIN ml_experimentos e ON e.id = a.experimento_id
+      JOIN resenas r ON r.id = a.resena_id
+      WHERE e.algoritmo = 'DBSCAN' AND e.entidad_objetivo = 'RESENA' AND e.activo = TRUE
+      ORDER BY a.resena_id
+    `),
+    query(`
+      SELECT c.cluster_label, c.etiqueta_negocio, c.tamano
+      FROM ml_clusters c
+      JOIN ml_experimentos e ON e.id = c.experimento_id
+      WHERE e.algoritmo = 'DBSCAN' AND e.entidad_objetivo = 'RESENA' AND e.activo = TRUE
+      ORDER BY c.cluster_label ASC
     `),
   ]);
 
@@ -567,6 +587,18 @@ export async function obtenerEstadisticasCompletas() {
         calificacion: redondear(r.calificacion_promedio),
         comentario: r.comentario,
         razones: explicarAlertaResena(r),
+      })),
+      resenasClusters: resClustersRes.rows.map((c) => ({
+        clusterLabel: Number(c.cluster_label),
+        nombre: c.etiqueta_negocio,
+        tamano: Number(c.tamano),
+      })),
+      resenasMapa: resMapaRes.rows.map((r) => ({
+        id: Number(r.id),
+        cal: Number(r.cal),
+        hrs: Number(r.hrs),
+        label: Number(r.label),
+        outlier: Boolean(r.outlier),
       })),
     },
   };

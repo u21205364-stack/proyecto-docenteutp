@@ -17,6 +17,7 @@ import {
   Users,
 } from 'lucide-react';
 import { estadisticasApi } from '../services/api';
+import { ClusterScatterChart, type ScatterCentroid, type ScatterPoint } from '../components/ClusterScatterChart';
 import type { EstadisticasResponse, MapaDocentePoint, PerfilDocenteGrupo } from '../types/api';
 
 type ModeloKey = 'kmeans' | 'meanshift' | 'dbscan';
@@ -72,7 +73,6 @@ export function StatisticsPage() {
   const [modelo, setModelo] = useState<ModeloKey>('kmeans');
   const [selectedCluster, setSelectedCluster] = useState<number | null>(null);
   const [scatterMode, setScatterMode] = useState<ScatterMode>('calificacion_horas');
-  const [hoveredDoc, setHoveredDoc] = useState<MapaDocentePoint | null>(null);
 
   useEffect(() => {
     setLoading(true);
@@ -125,28 +125,52 @@ export function StatisticsPage() {
 
   const { resumen, mapaDocentes, distribuciones, perfilesEstudiantes, alertasCalidad } = data;
 
-  // Scatter dimensions
-  const svgW = 680;
-  const svgH = 340;
-  const padL = 54;
-  const padR = 24;
-  const padT = 22;
-  const padB = 46;
-  const plotW = svgW - padL - padR;
-  const plotH = svgH - padT - padB;
-
   const maxHoras = Math.max(26, ...mapaDocentes.map((d) => d.avgHorasEstudio + 2));
+  const isCalHrs = scatterMode === 'calificacion_horas';
 
-  const getCoords = (d: MapaDocentePoint) => {
-    if (scatterMode === 'calificacion_horas') {
-      const x = padL + (Math.min(maxHoras, Math.max(0, d.avgHorasEstudio)) / maxHoras) * plotW;
-      const y = padT + (1 - (Math.min(5, Math.max(1, d.calificacion)) - 1) / 4) * plotH;
-      return { x, y };
-    }
-    const x = padL + ((Math.min(5, Math.max(1, d.avgClaridad)) - 1) / 4) * plotW;
-    const y = padT + (1 - (Math.min(5, Math.max(1, d.avgEmpatia)) - 1) / 4) * plotH;
-    return { x, y };
-  };
+  const makeDocPoints = (
+    pickCluster: (d: MapaDocentePoint) => { label: number; name: string }
+  ): ScatterPoint[] =>
+    mapaDocentes.map((d) => {
+      const c = pickCluster(d);
+      return {
+        id: d.id,
+        title: d.nombre,
+        subtitle: d.cursoPrincipal,
+        xVal: isCalHrs ? d.avgHorasEstudio : d.avgClaridad,
+        yVal: isCalHrs ? d.calificacion : d.avgEmpatia,
+        clusterLabel: c.label,
+        clusterName: c.name,
+        isOutlier: d.esOutlierDbscan,
+        href: `/docentes/${d.id}`,
+        extra: `${d.tasaRecomendacionPct}% recom.`,
+      };
+    });
+
+  const makeCentroids = (grupos: PerfilDocenteGrupo[] | undefined): ScatterCentroid[] =>
+    (grupos || [])
+      .filter((g) => g.clusterLabel !== -1)
+      .map((g) => ({
+        clusterLabel: g.clusterLabel,
+        name: g.nombre,
+        xVal: isCalHrs ? g.metricas.horasEstudio : g.metricas.claridad,
+        yVal: isCalHrs ? g.metricas.calificacionPromedio : g.metricas.empatia,
+        tamano: g.tamano,
+      }));
+
+  const resenaClusterNameMap = new Map(
+    (alertasCalidad.resenasClusters || []).map((c) => [c.clusterLabel, c.nombre])
+  );
+  const resenaPoints: ScatterPoint[] = (alertasCalidad.resenasMapa || []).map((r) => ({
+    id: r.id,
+    title: `Reseña #${r.id}`,
+    xVal: r.hrs,
+    yVal: r.cal,
+    clusterLabel: r.label,
+    clusterName: resenaClusterNameMap.get(r.label) || (r.outlier ? 'Anomalía / Spam (-1)' : `Grupo ${r.label}`),
+    isOutlier: r.outlier,
+  }));
+  const maxResHoras = Math.max(30, ...(alertasCalidad.resenasMapa || []).map((r) => r.hrs + 2));
 
   return (
     <div className="container" style={{ padding: '36px 24px 64px' }}>
@@ -403,36 +427,28 @@ export function StatisticsPage() {
         </section>
       )}
 
-      {/* Section 2: Interactive Real-Axis Scatter Plot */}
-      <section className="card card-pad" style={{ marginBottom: 28 }}>
+      {/* Section 2: 4 Visible Cluster Diagrams (K-Means, Mean Shift, DBSCAN Docentes, DBSCAN Reseñas) */}
+      <section style={{ marginBottom: 28 }}>
         <div className="section-header" style={{ marginBottom: 14 }}>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
-              <span className="pill-verified" style={{ fontSize: 11.5 }}>
-                Gráfico de clústeres: {modelo === 'kmeans' ? 'K-Means (k=4)' : modelo === 'meanshift' ? 'Mean Shift' : 'DBSCAN (eps=1.7, min_samples=3)'}
-              </span>
-              <span className="status-badge status-RECHAZADA" style={{ fontSize: 11.5 }}>
-                Borde rojo punteado = Outliers DBSCAN (-1)
-              </span>
-            </div>
-            <h2 style={{ fontSize: 20, fontWeight: 700 }}>
-              Mapa Visual de Clústeres Docentes ({modelo === 'kmeans' ? 'K-Means' : modelo === 'meanshift' ? 'Mean Shift' : 'DBSCAN'})
+            <h2 style={{ fontSize: 22, fontWeight: 700 }}>
+              Diagramas de Clústeres por Algoritmo (K-Means, Mean Shift y DBSCAN)
             </h2>
-            <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--ink-muted)' }}>
-              Proyección sobre ejes reales. Pasa el cursor sobre cualquier punto para ver al docente y haz clic para abrir su perfil.
+            <p style={{ margin: '4px 0 0', fontSize: 13.5, color: 'var(--ink-muted)' }}>
+              Visualización directa de los 4 modelos activos sobre ejes reales interpretables.
             </p>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
-              className={`filter-chip ${scatterMode === 'calificacion_horas' ? 'active-sage' : ''}`}
+              className={`filter-chip ${isCalHrs ? 'active-sage' : ''}`}
               onClick={() => setScatterMode('calificacion_horas')}
             >
               Calificación vs. Horas/semana
             </button>
             <button
               type="button"
-              className={`filter-chip ${scatterMode === 'claridad_empatia' ? 'active-sage' : ''}`}
+              className={`filter-chip ${!isCalHrs ? 'active-sage' : ''}`}
               onClick={() => setScatterMode('claridad_empatia')}
             >
               Claridad vs. Empatía
@@ -440,209 +456,79 @@ export function StatisticsPage() {
           </div>
         </div>
 
-        <div className="scatter-layout">
-          <div className="scatter-svg-wrap">
-            <svg
-              viewBox={`0 0 ${svgW} ${svgH}`}
-              role="img"
-              aria-label="Mapa de docentes por métricas reales"
-              style={{ width: '100%', height: 'auto', display: 'block' }}
-            >
-              {/* Horizontal grid & Y labels (1 to 5) */}
-              {[1, 2, 3, 4, 5].map((val) => {
-                const y = padT + (1 - (val - 1) / 4) * plotH;
-                return (
-                  <g key={`y-${val}`}>
-                    <line x1={padL} y1={y} x2={svgW - padR} y2={y} stroke="#e3e8ee" strokeDasharray="3 3" />
-                    <text x={padL - 10} y={y + 4} textAnchor="end" fontSize="11" fill="#64748b">
-                      {val.toFixed(0)}★
-                    </text>
-                  </g>
-                );
-              })}
+        <div className="stats-two-grid">
+          {data.perfilesDocentes.kmeans && (
+            <ClusterScatterChart
+              badge={`K-Means · k=${data.perfilesDocentes.kmeans.nClusters} · Silhouette ${data.perfilesDocentes.kmeans.silhouetteScore?.toFixed(3) ?? '—'}`}
+              title="1. K-Means en Docentes (4 Perfiles Pedagógicos)"
+              subtitle="Segmentación particional con centroides (✕) sobre vw_ml_docentes_features."
+              xLabel={isCalHrs ? 'Horas de estudio semanal' : 'Claridad de explicación (1–5)'}
+              yLabel={isCalHrs ? 'Calificación promedio' : 'Empatía y trato'}
+              xMin={isCalHrs ? 0 : 1}
+              xMax={isCalHrs ? maxHoras : 5}
+              xTicks={isCalHrs ? [0, 5, 10, 15, 20, 25] : [1, 2, 3, 4, 5]}
+              xSuffix={isCalHrs ? 'h' : ''}
+              points={makeDocPoints((d) => ({
+                label: d.perfilKmeansId ?? 0,
+                name: d.perfilKmeans,
+              }))}
+              centroids={makeCentroids(data.perfilesDocentes.kmeans.grupos)}
+            />
+          )}
 
-              {/* Vertical grid & X labels */}
-              {(scatterMode === 'calificacion_horas'
-                ? [0, 5, 10, 15, 20, 25]
-                : [1, 2, 3, 4, 5]
-              ).map((val) => {
-                const x =
-                  scatterMode === 'calificacion_horas'
-                    ? padL + (val / maxHoras) * plotW
-                    : padL + ((val - 1) / 4) * plotW;
-                return (
-                  <g key={`x-${val}`}>
-                    <line x1={x} y1={padT} x2={x} y2={svgH - padB} stroke="#e3e8ee" strokeDasharray="3 3" />
-                    <text x={x} y={svgH - padB + 18} textAnchor="middle" fontSize="11" fill="#64748b">
-                      {scatterMode === 'calificacion_horas' ? `${val}h` : `${val}`}
-                    </text>
-                  </g>
-                );
-              })}
+          {data.perfilesDocentes.meanshift && (
+            <ClusterScatterChart
+              badge={`Mean Shift · bandwidth=${String((data.perfilesDocentes.meanshift.hiperparametros as Record<string, unknown>)?.bandwidth ?? 'auto')} · Silhouette ${data.perfilesDocentes.meanshift.silhouetteScore?.toFixed(3) ?? '—'}`}
+              title="2. Mean Shift en Docentes (6 Modos Naturales)"
+              subtitle="Detección automática de modas de densidad y sus centroides (✕) sin fijar k."
+              xLabel={isCalHrs ? 'Horas de estudio semanal' : 'Claridad de explicación (1–5)'}
+              yLabel={isCalHrs ? 'Calificación promedio' : 'Empatía y trato'}
+              xMin={isCalHrs ? 0 : 1}
+              xMax={isCalHrs ? maxHoras : 5}
+              xTicks={isCalHrs ? [0, 5, 10, 15, 20, 25] : [1, 2, 3, 4, 5]}
+              xSuffix={isCalHrs ? 'h' : ''}
+              points={makeDocPoints((d) => ({
+                label: d.perfilMeanshiftId ?? 0,
+                name: d.perfilMeanshift,
+              }))}
+              centroids={makeCentroids(data.perfilesDocentes.meanshift.grupos)}
+            />
+          )}
 
-              {/* Axis titles */}
-              <text x={padL + plotW / 2} y={svgH - 8} textAnchor="middle" fontSize="12" fontWeight="600" fill="#475569">
-                {scatterMode === 'calificacion_horas'
-                  ? 'Horas de estudio semanal reportadas'
-                  : 'Claridad de explicación (1–5)'}
-              </text>
-              <text
-                x={16}
-                y={padT + plotH / 2}
-                textAnchor="middle"
-                fontSize="12"
-                fontWeight="600"
-                fill="#475569"
-                transform={`rotate(-90 16 ${padT + plotH / 2})`}
-              >
-                {scatterMode === 'calificacion_horas' ? 'Calificación promedio' : 'Empatía y trato'}
-              </text>
+          {data.perfilesDocentes.dbscan && (
+            <ClusterScatterChart
+              badge={`DBSCAN · eps=1.7, min_samples=3 · Outliers (-1): ${data.perfilesDocentes.dbscan.nOutliers ?? 4}`}
+              title="3. DBSCAN en Docentes (4 Clústeres Densos + Outliers)"
+              subtitle="Aísla docentes atípicos (✕ rojas) por polarización, carga extrema o rechazos."
+              xLabel={isCalHrs ? 'Horas de estudio semanal' : 'Claridad de explicación (1–5)'}
+              yLabel={isCalHrs ? 'Calificación promedio' : 'Empatía y trato'}
+              xMin={isCalHrs ? 0 : 1}
+              xMax={isCalHrs ? maxHoras : 5}
+              xTicks={isCalHrs ? [0, 5, 10, 15, 20, 25] : [1, 2, 3, 4, 5]}
+              xSuffix={isCalHrs ? 'h' : ''}
+              points={makeDocPoints((d) => ({
+                label: d.perfilDbscanId ?? 0,
+                name: d.perfilDbscan || 'Sin clasificar',
+              }))}
+              showOutliersAsX
+            />
+          )}
 
-              {/* Sweet-spot highlight when in calificacion_horas */}
-              {scatterMode === 'calificacion_horas' && (
-                <rect
-                  x={padL}
-                  y={padT}
-                  width={(8 / maxHoras) * plotW}
-                  height={((5 - 4) / 4) * plotH}
-                  fill="#065f46"
-                  opacity={0.05}
-                  rx={6}
-                />
-              )}
-
-              {/* Points */}
-              {mapaDocentes.map((d) => {
-                const { x, y } = getCoords(d);
-                const perfilNombre =
-                  modelo === 'kmeans'
-                    ? d.perfilKmeans
-                    : modelo === 'meanshift'
-                    ? d.perfilMeanshift
-                    : d.perfilDbscan || 'Sin clasificar';
-                const clusterVal =
-                  modelo === 'kmeans'
-                    ? d.perfilKmeansId
-                    : modelo === 'meanshift'
-                    ? d.perfilMeanshiftId
-                    : (d.perfilDbscanId ?? null);
-                const st = getProfileStyle(perfilNombre, clusterVal || 0);
-                const dimmed = selectedCluster !== null && clusterVal !== selectedCluster;
-                const isHovered = hoveredDoc?.id === d.id;
-
-                return (
-                  <Link key={d.id} to={`/docentes/${d.id}`}>
-                    <g
-                      onMouseEnter={() => setHoveredDoc(d)}
-                      onMouseLeave={() => setHoveredDoc(null)}
-                      style={{ cursor: 'pointer' }}
-                    >
-                      {d.esOutlierDbscan && (
-                        <circle
-                          cx={x}
-                          cy={y}
-                          r={isHovered ? 12 : 10}
-                          fill="none"
-                          stroke="#dc2626"
-                          strokeWidth={1.8}
-                          strokeDasharray="3 2"
-                          opacity={dimmed ? 0.35 : 0.9}
-                        />
-                      )}
-                      <circle
-                        cx={x}
-                        cy={y}
-                        r={isHovered ? 8 : 6}
-                        fill={st.color}
-                        stroke="#ffffff"
-                        strokeWidth={1.5}
-                        opacity={dimmed ? 0.25 : 0.92}
-                      />
-                    </g>
-                  </Link>
-                );
-              })}
-            </svg>
-          </div>
-
-          {/* Info Card / Legend */}
-          <div className="scatter-sidebar">
-            {hoveredDoc ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div className="eyebrow" style={{ marginBottom: 0 }}>
-                  {hoveredDoc.perfilKmeans}
-                </div>
-                <div style={{ fontWeight: 700, fontSize: 16 }}>{hoveredDoc.nombre}</div>
-                <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
-                  {hoveredDoc.cursoPrincipal} · {hoveredDoc.sede.split('·')[0].trim()}
-                </div>
-                <div className="divider" style={{ margin: '6px 0' }} />
-                <div className="info-kv" style={{ padding: '4px 0' }}>
-                  <span style={{ color: 'var(--ink-muted)' }}>Calificación</span>
-                  <strong>{hoveredDoc.calificacion.toFixed(1)} / 5</strong>
-                </div>
-                <div className="info-kv" style={{ padding: '4px 0' }}>
-                  <span style={{ color: 'var(--ink-muted)' }}>Carga semanal</span>
-                  <strong>{hoveredDoc.avgHorasEstudio} h/sem</strong>
-                </div>
-                <div className="info-kv" style={{ padding: '4px 0' }}>
-                  <span style={{ color: 'var(--ink-muted)' }}>Lo recomienda</span>
-                  <strong>{hoveredDoc.tasaRecomendacionPct}%</strong>
-                </div>
-                <div className="info-kv" style={{ padding: '4px 0' }}>
-                  <span style={{ color: 'var(--ink-muted)' }}>Claridad / Empatía</span>
-                  <strong>
-                    {hoveredDoc.avgClaridad.toFixed(1)} / {hoveredDoc.avgEmpatia.toFixed(1)}
-                  </strong>
-                </div>
-                {hoveredDoc.esOutlierDbscan && (
-                  <div className="status-badge status-RECHAZADA" style={{ marginTop: 4 }}>
-                    Señal atípica detectada (DBSCAN)
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div>
-                <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>Cómo leer este mapa</h3>
-                <p style={{ fontSize: 13, color: 'var(--ink-secondary)', margin: '0 0 12px' }}>
-                  {scatterMode === 'calificacion_horas'
-                    ? 'La zona sombreada superior izquierda agrupa docentes con calificación ≥ 4.0 y carga ≤ 8 horas por semana.'
-                    : 'Arriba a la derecha se ubican los docentes que explican con claridad y mantienen un trato cercano.'}
-                </p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5 }}>
-                  {(activeModel?.grupos || []).map((g, i) => {
-                    const st = getProfileStyle(g.nombre, i);
-                    return (
-                      <div key={g.clusterLabel} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span
-                          style={{
-                            width: 10,
-                            height: 10,
-                            borderRadius: 99,
-                            background: st.color,
-                            flexShrink: 0,
-                          }}
-                        />
-                        <span>{g.nombre}</span>
-                      </div>
-                    );
-                  })}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
-                    <span
-                      style={{
-                        width: 12,
-                        height: 12,
-                        borderRadius: 99,
-                        border: '2px dashed #dc2626',
-                        flexShrink: 0,
-                      }}
-                    />
-                    <span>Caso atípico (DBSCAN)</span>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
+          {resenaPoints.length > 0 && (
+            <ClusterScatterChart
+              badge={`DBSCAN · eps=2.0, min_samples=6 · Anomalías (-1): ${alertasCalidad.resenasAnomalasResumen.totalAnomalasDetectadas}`}
+              title={`4. DBSCAN en Reseñas (${resenaPoints.length} evaluaciones)`}
+              subtitle="Separa el consenso estudiantil, reseñas promocionales y spam/anomalías (✕ rojas)."
+              xLabel="Horas de estudio semanal reportadas"
+              yLabel="Calificación promedio (1–5)"
+              xMin={0}
+              xMax={maxResHoras}
+              xTicks={[0, 10, 20, 30, 40]}
+              xSuffix="h"
+              points={resenaPoints}
+              showOutliersAsX
+            />
+          )}
         </div>
       </section>
 

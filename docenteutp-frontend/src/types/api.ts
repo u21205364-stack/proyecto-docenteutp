@@ -359,6 +359,18 @@ export interface EstadisticasResponse {
       hiperparametros?: Record<string, unknown>;
     };
     muestraAnomalas: AlertaResena[];
+    resenasClusters?: Array<{
+      clusterLabel: number;
+      nombre: string;
+      tamano: number;
+    }>;
+    resenasMapa?: Array<{
+      id: number;
+      cal: number;
+      hrs: number;
+      label: number;
+      outlier: boolean;
+    }>;
   };
 }
 
